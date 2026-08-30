@@ -1,0 +1,159 @@
+{
+  "id": "pr-quality-001",
+  "name": "PR Description Quality Checker",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-200, 0]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "={{ $env.WORKFLOW_DIR }}/prs.csv",
+        "options": {}
+      },
+      "id": "readCsv",
+      "name": "Read PRs CSV",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [20, 0]
+    },
+    {
+      "parameters": {
+        "operation": "csv",
+        "options": {}
+      },
+      "id": "extractCsv",
+      "name": "Extract PRs",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ model: \"claude-haiku-4-5-20251001\", max_tokens: 300, system: \"You review pull request descriptions for a repo maintainer, scoring against a fixed rubric. Given a PR title and description, evaluate four criteria: explains_what (does it say what changed), explains_why (does it say why the change was needed, not just what), mentions_testing (does it describe how the change was validated or tested), links_issue (does it reference or close a specific issue number). For each, answer yes or no based only on what is actually written, not on the presence of a template you can see was left unfilled. Then give an overall verdict: 'good' if at least three of the four criteria are yes, otherwise 'needs_improvement'. Respond with ONLY a JSON object shaped exactly like {\\\"explains_what\\\": \\\"yes\\\"|\\\"no\\\", \\\"explains_why\\\": \\\"yes\\\"|\\\"no\\\", \\\"mentions_testing\\\": \\\"yes\\\"|\\\"no\\\", \\\"links_issue\\\": \\\"yes\\\"|\\\"no\\\", \\\"verdict\\\": \\\"good\\\"|\\\"needs_improvement\\\", \\\"reason\\\": \\\"...\\\"}. No markdown, no code fences, no text outside the JSON object. The reason must be one sentence and specific to this PR.\", messages: [ { role: \"user\", content: \"Title: \" + $json.title + \"\\nDescription: \" + $json.body } ] }) }}",
+        "options": {}
+      },
+      "id": "classify",
+      "name": "Score with Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [460, 0]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const original = $('Extract PRs').item.json;\nconst raw = ($json.content && $json.content[0] && $json.content[0].text) || '';\n\nlet parsed;\ntry {\n  const match = raw.match(/\\{[\\s\\S]*\\}/);\n  parsed = JSON.parse(match ? match[0] : raw);\n} catch (err) {\n  parsed = { explains_what: 'no', explains_why: 'no', mentions_testing: 'no', links_issue: 'no', verdict: 'needs_improvement', reason: 'Could not parse a score from the model response: ' + err.message };\n}\n\nconst yn = (v) => (v === 'yes' ? 'yes' : 'no');\nconst verdict = parsed.verdict === 'good' ? 'good' : 'needs_improvement';\n\nreturn {\n  json: {\n    number: original.number,\n    title: original.title,\n    url: original.url,\n    explains_what: yn(parsed.explains_what),\n    explains_why: yn(parsed.explains_why),\n    mentions_testing: yn(parsed.mentions_testing),\n    links_issue: yn(parsed.links_issue),\n    verdict,\n    reason: parsed.reason || ''\n  }\n};"
+      },
+      "id": "parse",
+      "name": "Parse Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.verdict }}",
+              "rightValue": "needs_improvement",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "routeVerdict",
+      "name": "Needs Improvement?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [900, 0]
+    },
+    {
+      "parameters": { "operation": "csv", "options": {} },
+      "id": "toCsvFlagged",
+      "name": "To CSV (flagged)",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [1120, -120]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.WORKFLOW_DIR }}/flagged.csv",
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "writeFlagged",
+      "name": "Write flagged.csv",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [1340, -120]
+    },
+    {
+      "parameters": { "operation": "csv", "options": {} },
+      "id": "toCsvGood",
+      "name": "To CSV (good)",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [1120, 120]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.WORKFLOW_DIR }}/good.csv",
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "writeGood",
+      "name": "Write good.csv",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [1340, 120]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Read PRs CSV", "type": "main", "index": 0 }]] },
+    "Read PRs CSV": { "main": [[{ "node": "Extract PRs", "type": "main", "index": 0 }]] },
+    "Extract PRs": { "main": [[{ "node": "Score with Claude", "type": "main", "index": 0 }]] },
+    "Score with Claude": { "main": [[{ "node": "Parse Score", "type": "main", "index": 0 }]] },
+    "Parse Score": { "main": [[{ "node": "Needs Improvement?", "type": "main", "index": 0 }]] },
+    "Needs Improvement?": {
+      "main": [
+        [{ "node": "To CSV (flagged)", "type": "main", "index": 0 }],
+        [{ "node": "To CSV (good)", "type": "main", "index": 0 }]
+      ]
+    },
+    "To CSV (flagged)": { "main": [[{ "node": "Write flagged.csv", "type": "main", "index": 0 }]] },
+    "To CSV (good)": { "main": [[{ "node": "Write good.csv", "type": "main", "index": 0 }]] }
+  },
+  "pinData": {},
+  "settings": { "executionOrder": "v1" }
+}
